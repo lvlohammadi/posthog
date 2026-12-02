@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from typing import Literal, Optional, Union, cast
 from uuid import uuid4
 
+from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import (
     AIMessage as LangchainAIMessage,
     BaseMessage,
@@ -10,7 +11,7 @@ from langchain_core.messages import (
 )
 from langchain_core.output_parsers import PydanticToolsParser, StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables import Runnable, RunnableConfig
 from langgraph.errors import NodeInterrupt
 from pydantic import BaseModel, Field, ValidationError
 
@@ -227,9 +228,9 @@ class MemoryInitializerNode(MemoryInitializerContextMixin, AssistantNode):
             return "interrupt"
         return "continue"
 
-    def _model(self):
+    def _model(self) -> Runnable[LanguageModelInput, BaseMessage]:
         return MaxChatOpenAI(
-            model="gpt-5-mini",
+            model="gpt-6-luna",
             streaming=True,
             use_responses_api=True,
             store=False,  # We can't store, because we want zero data retention

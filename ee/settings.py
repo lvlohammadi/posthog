@@ -101,9 +101,6 @@ OPENAI_MODEL = get_from_env("OPENAI_MODEL", "gpt-6-luna")
 # The host that serves the Jev chat model. Set it when OPENAI_BASE_URL points at an OpenRouter-compatible mirror.
 OPENROUTER_HOST = get_from_env("OPENROUTER_HOST", "openrouter.ai")
 
-# LLM Gateway (internal service for proxying LLM requests with rate limiting and attribution)
-LLM_GATEWAY_URL = get_from_env("LLM_GATEWAY_URL", "http://localhost:3308" if DEBUG else "")
-LLM_GATEWAY_API_KEY = get_from_env("LLM_GATEWAY_PERSONAL_API_KEY", DEV_API_KEY if DEBUG else "")
 INKEEP_API_KEY = get_from_env("INKEEP_API_KEY", "")
 MISTRAL_API_KEY = get_from_env("MISTRAL_API_KEY", "")
 GEMINI_API_KEY = get_from_env("GEMINI_API_KEY", "")
