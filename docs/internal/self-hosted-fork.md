@@ -586,7 +586,7 @@ sudo rm -f /data/backups/pre-deploy.dump && sudo docker image prune -f
 - **Object storage keys moved into `.env`.** The hobby compose file requires `OBJECT_STORAGE_ACCESS_KEY_ID` and `OBJECT_STORAGE_SECRET_ACCESS_KEY`, and a missing value stops `up`. Generate both once, keep them out of logs and commits, and test a write and a read after the swap.
 - **GitHub over SSH can be blocked from the Mac.** The push then goes over HTTPS with `gh` as the credential helper, which has the `workflow` scope that the stored HTTPS token lacks.
 - **Set `OIDC_RSA_PRIVATE_KEY` on a new install.** Without it PostHog starts and serves everything except OAuth, and the only sign is a startup warning. The value is a PEM key on one line with literal `\n`, and the compose files do not pass it, so the server override must.
-- **The image build can outgrow the GitHub runner.** Upstream builds on larger machines. When the frontend stage fails with `cannot allocate memory`, or the runner "lost communication", the cause is BuildKit building several heavy stages at once. The builder workflow adds swap and sets `max-parallelism = 2`; lower it to 1 before touching the Dockerfile.
+- **The image build can outgrow the GitHub runner.** Upstream builds on larger machines. When the frontend stage fails with `cannot allocate memory`, or the runner "lost communication", the cause is BuildKit building several heavy stages at once. The builder workflow adds 24 GB of swap and sets `max-parallelism = 1` (lowered from 2 on 2026-12-02); if the runner still starves, add swap or a larger runner before touching the Dockerfile.
 
 ## Operational notes
 
@@ -806,5 +806,5 @@ Do not write hostnames, IP addresses, ports or account names into tracked files.
   - All patch checks passed (the row 32 check follows the module rename). `ruff` passed over the changed files. The test suite was not run.
   - Checked and left alone: AEO detail, rankings, last run and topic relabel throttles (query and database load), compose-ticket throttles (outgoing messages), bulk hide, tag mutation, model rename and managed warehouse estimate throttles, and the PayGateMini on the activity log (row 1 unlocks it).
   - New migrations: 95 Django migrations and ClickHouse `0396` to `0402`. The hobby compose file moves the email and integration settings into a shared `x-instance-config` block and drops `asyncmigrationscheck`; `topics.txt` adds four CDP topics. The Dockerfile builds the shipped frontend in its own stage.
-  - Not deployed yet.
+  - Built `sync-20261202-7f2d415e63b` (also `:selfhost`, digest `sha256:c3d5be21b06b`) on GitHub. The first try failed: the runner ran out of memory and lost contact with GitHub after 55 minutes. The builder now builds one stage at a time with 24 GB of swap, and the retry took 30 minutes. Not deployed yet.
 
