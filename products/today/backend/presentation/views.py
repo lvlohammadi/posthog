@@ -66,7 +66,7 @@ class JevUnavailable(APIException):
 
 
 class _JevThrottleBase(UserRateThrottle):
-    def allow_request(self, request, view):
+    def allow_request(self, request: Request, view: object) -> bool:
         # Self-hosted, single-tenant fork: AI usage is never rate limited.
         if not is_cloud():
             return True
