@@ -817,3 +817,6 @@ Do not write hostnames, IP addresses, ports or account names into tracked files.
   - Checked and left alone: the Today places throttles (writes, not model calls), the Cloud-only API key scope presets, and the new `AvailableFeature` checks (row 1 unlocks them).
   - New migrations: 14 Django migrations and no ClickHouse migration. The Dockerfile now installs `lxml` and `xmlsec` from their wheels instead of building them against Debian's `libxml2`.
   - Compose changes the server copy needs: `docker-compose.hobby.yml` replaces `ingestion-general` with separate processor and consumer services (analytics, heatmaps, client warnings, AI), and drops the personhog publisher, changelog relay and `etcd` images. Not applied to the VM.
+  - Built `sync-20261203-117fd5ed659` (also `:selfhost`, digest `sha256:ee41ff4887a7`) on GitHub in 31 minutes, 27 of them in the build and push step.
+  - Also built on a 16-core Linux workstation for comparison, pushed as `sync-20261203-117fd5ed659-local`: the build took 8 minutes with no layer cache (the uv and pnpm cache mounts were warm), and the push to Docker Hub took 24 minutes over the office uplink. GitHub's push is near-instant, so the full release is about as fast on either side; a local build only wins when the upload is fast or the image goes to a registry on the local network.
+  - Not deployed yet.
