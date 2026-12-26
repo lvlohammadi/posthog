@@ -10555,7 +10555,11 @@ class TestExternalDataSource(APIBaseTest):
             ("other_team_excluded", False, True, False),
         ]
     )
-    def test_create_custom_source_per_team_limit(self, _name, deleted, other_team, expect_blocked):
+    @patch(
+        "products.warehouse_sources.backend.presentation.views.external_data_source.source_setup.is_cloud",
+        return_value=True,
+    )
+    def test_create_custom_source_per_team_limit(self, _name, deleted, other_team, expect_blocked, _is_cloud):
         seed_team_id = self.team.pk
         if other_team:
             seed_team_id = Team.objects.create(organization=self.organization, name="other team").pk

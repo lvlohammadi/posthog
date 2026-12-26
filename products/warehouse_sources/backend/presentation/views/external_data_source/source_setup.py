@@ -23,6 +23,7 @@ from rest_framework.response import Response
 from posthog.hogql.direct_sql.capability import direct_capable_source_types, direct_capable_source_types_for_team
 
 from posthog.api.utils import action
+from posthog.cloud_utils import is_cloud
 from posthog.event_usage import EventSource, get_event_source, is_wizard_self_driving_program, report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.models.user import User
@@ -1715,7 +1716,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 SourceSetupErrorCode.SOURCE_UNAVAILABLE,
                 f"A {source_type_model.label} source can't be created here. Use its own setup flow.",
             )
-        max_instances = source.max_instances_per_team
+        # Self-hosted, single-tenant fork: the cap on sources of one type applies only on Cloud.
+        max_instances = source.max_instances_per_team if is_cloud() else None
         if max_instances is not None and helpers.count_active_sources(self.team_id, source_type_model) >= max_instances:
             return setup_error_response(
                 SourceSetupErrorCode.MAX_INSTANCES_REACHED,
