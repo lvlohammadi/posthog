@@ -127,12 +127,6 @@ from posthog.permissions import (
     request_subject,
 )
 from posthog.scopes.catalog import APIScopeObjectOrNotSupported
-from posthog.session_recordings.data_retention import (
-    VALID_RETENTION_PERIODS,
-    parse_feature_to_entitlement,
-    retention_violates_entitlement,
-    validate_retention_period,
-)
 from posthog.user_permissions import UserPermissions, UserPermissionsSerializerMixin
 from posthog.utils import get_instance_realm, get_ip_address, get_week_start_for_country_code
 
@@ -153,6 +147,7 @@ from products.authorization.backend.presentation.querysets import filter_visible
 from products.dashboards.backend.facade import api as dashboards_api
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.facade.flags import events_lack_new_flag_calls
+from products.feature_flags.backend.facade.replication import remove_replication_links_of_teams
 from products.feature_flags.backend.models import TeamFeatureFlagDefaultsConfig
 from products.feature_flags.backend.models.evaluation_context import (
     EvaluationContext,
@@ -166,6 +161,12 @@ from products.notifications.backend.facade.api import (
     TargetType,
     create_notification,
 )
+from products.session_replay.backend.facade.api import (
+    parse_feature_to_entitlement,
+    retention_violates_entitlement,
+    validate_retention_period,
+)
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 logger = structlog.get_logger(__name__)
 
@@ -945,9 +946,7 @@ class ProjectBackwardCompatSerializer(
                 "help_text": "Skip saving sessions shorter than this many milliseconds."
             },
             "session_recording_retention_period": {
-                "help_text": (
-                    "How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan)."
-                )
+                "help_text": "How long to keep new session recordings. Availability depends on plan."
             },
             "data_attributes": {
                 "help_text": (
@@ -1714,19 +1713,29 @@ class ProjectViewSet(
 
         return [permission() for permission in permissions]
 
-    def safely_get_object(self, queryset):
+    def safely_get_object(self, queryset: QuerySet) -> Project:
         lookup_value = self.kwargs[self.lookup_field]
         if lookup_value == "@current":
             team = getattr(self.request.user, "team", None)
             if team is None:
                 raise exceptions.NotFound()
-            # This branch answers from the user's own state instead of the scoped queryset. A project
-            # that moved between organizations leaves that state naming a project the token's
-            # organizations no longer cover, so apply the same restriction the queryset would have.
+            # This branch answers from the user's own state instead of the scoped queryset, so apply the
+            # restrictions the queryset would have. A project that moved between organizations leaves that
+            # state naming a project the token's organizations no longer cover. On the organization-nested
+            # route, permission checks evaluate the caller against the URL's organization, so both the project
+            # and the team those checks read must belong to it.
+            project = team.project
             scoped_organizations = get_authenticator_scoped_organization_ids(self.request.successful_authenticator)
-            if scoped_organizations and str(team.organization_id) not in scoped_organizations:
+            if scoped_organizations and not {str(team.organization_id), str(project.organization_id)}.issubset(
+                scoped_organizations
+            ):
                 raise exceptions.NotFound()
-            return team.project
+            url_organization_id = self.parents_query_dict.get("organization_id")
+            if url_organization_id is not None and {str(team.organization_id), str(project.organization_id)} != {
+                str(url_organization_id)
+            }:
+                raise exceptions.NotFound()
+            return project
 
         filter_kwargs = {self.lookup_field: lookup_value}
         try:
@@ -2273,6 +2282,8 @@ class ProjectViewSet(
             )
             teams = list(project.teams.all())
             was_impersonated = is_impersonated(request)
+            # Links require both projects in one organization, so the move ends the replication.
+            remove_replication_links_of_teams([team.pk for team in teams], user=user, was_impersonated=was_impersonated)
             project_change = Change(
                 type="Project",
                 action="changed",

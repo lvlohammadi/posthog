@@ -5,7 +5,7 @@ from typing import Any, NoReturn, cast
 from uuid import UUID
 
 from django.db import IntegrityError, models, transaction
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, OuterRef, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -30,6 +30,7 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
+from products.replay_vision.backend.api.schema_fields import ScannerConfigField
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
 from products.replay_vision.backend.consent import require_ai_consent
 from products.replay_vision.backend.core.scanners.stored_config import parse_experiment_config
@@ -160,6 +161,7 @@ _MAX_DESCRIPTION_LENGTH = 1_000
 
 # Each tag costs get_or_create round trips in set_tags_on_object, so cap the list.
 _MAX_TAGS = 32
+_EVER_OBSERVED_LOOKBACK_ROWS = 200
 
 
 def _consume_the_launch_marker(instance: ReplayScanner, validated_data: dict[str, Any], *, was_enabled: bool) -> None:
@@ -260,10 +262,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "source, such as `mcp`. Ignored on update."
         ),
     )
-    scanner_config = serializers.JSONField(
+    scanner_config = ScannerConfigField(
         help_text=(
-            "Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, "
-            "classifiers add `tags`, scorers add `scale`, summarizers add optional `length`."
+            "Type-specific configuration, shaped by `scanner_type`. All scanner types require `prompt`; monitors add "
+            "optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional "
+            "`length`, and experiment scanners add `experiment_id`."
         ),
     )
     prompt_question = serializers.SerializerMethodField(
@@ -356,13 +359,13 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "is set. Null until the estimate is first computed."
         ),
     )
-    credits_this_month = serializers.SerializerMethodField(
+    credits_this_period = serializers.SerializerMethodField(
         help_text=(
             "Credits billed for this scanner's observations created in the current billing period "
             "(1 credit = $0.01), each at the price frozen when it succeeded. Deleted observations still count."
         ),
     )
-    observations_this_month = serializers.SerializerMethodField(
+    observations_this_period = serializers.SerializerMethodField(
         help_text="Billed observations this scanner created in the current billing period, including deleted ones.",
     )
     credits_used_against_limit = serializers.SerializerMethodField(
@@ -370,7 +373,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "Credits counted against `credit_limit` for the current billing period: settled receipts plus "
             "in-flight observations, priced from their frozen snapshot model. This "
             "is what the limit gate measures, so it includes work still in progress. It is not the same as "
-            "`credits_this_month`, which counts only succeeded observations. For a `free_only` scanner bound by the "
+            "`credits_this_period`, which counts only succeeded observations. For a `free_only` scanner bound by the "
             "organization's free credits, this is the organization's usage, not the scanner's own."
         ),
     )
@@ -503,8 +506,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "estimated_at",
             "credits_per_observation",
             "estimated_monthly_credits",
-            "credits_this_month",
-            "observations_this_month",
+            "credits_this_period",
+            "observations_this_period",
             "credits_used_against_limit",
             "limit_from_free_credits",
             "limit_reached",
@@ -530,8 +533,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "estimated_at",
             "credits_per_observation",
             "estimated_monthly_credits",
-            "credits_this_month",
-            "observations_this_month",
+            "credits_this_period",
+            "observations_this_period",
             "credits_used_against_limit",
             "limit_from_free_credits",
             "limit_reached",
@@ -606,11 +609,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             ) from None
 
     @extend_schema_field(serializers.IntegerField())
-    def get_credits_this_month(self, scanner: ReplayScanner) -> int:
+    def get_credits_this_period(self, scanner: ReplayScanner) -> int:
         return self._scanner_spend(scanner).credits
 
     @extend_schema_field(serializers.IntegerField())
-    def get_observations_this_month(self, scanner: ReplayScanner) -> int:
+    def get_observations_this_period(self, scanner: ReplayScanner) -> int:
         return self._scanner_spend(scanner).observations
 
     @extend_schema_field(serializers.IntegerField())
@@ -706,8 +709,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 if s.enabled
                 and s.sampling_rate > 0
                 and no_matches_possible(s.updated_at, s.sweep_state.last_swept_at, now)
-                # Without the date its version last changed, the lookup below would read the scanner's whole history.
-                and s.version_changed_at is not None
+                # Without the date its version last changed, the lookup below would read an edited scanner's whole history; a never-edited one matches on its first observation.
+                and (s.version_changed_at is not None or s.scanner_version == 1)
                 # Its observations are filtered out below for this viewer, so any answer would read as matching nothing.
                 and self._can_view_scanner_experiment(s)
             ]
@@ -730,7 +733,16 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                                 snapshot_version=OuterRef("scanner_version"),
                             )
                         ),
-                        ever=Exists(observations),
+                        # Looked for among the newest rows only, because the access filter reads snapshots no index covers and a scanner whose history the viewer cannot see would otherwise be read in full.
+                        ever=Exists(
+                            observations.filter(
+                                pk__in=Subquery(
+                                    ReplayObservation.objects.filter(scanner_id=OuterRef(OuterRef("pk")))
+                                    .order_by("-created_at")
+                                    .values("pk")[:_EVER_OBSERVED_LOOKBACK_ROWS]
+                                )
+                            )
+                        ),
                     )
                     .values_list("id", "current", "ever")
                 )

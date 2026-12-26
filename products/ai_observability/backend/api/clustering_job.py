@@ -110,7 +110,7 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
     scope_object = "ai_observability_clusters"
     permission_classes = [IsAuthenticated, AccessControlPermission]
     serializer_class = ClusteringJobSerializer
-    queryset = ClusteringJob.objects.all()
+    queryset = ClusteringJob.objects.supported()
 
     def safely_get_queryset(self, queryset):
         return queryset.filter(team_id=self.team_id).order_by("created_at")
@@ -127,7 +127,7 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             with transaction.atomic():
                 ClusteringConfig.objects.get_or_create(team_id=self.team_id)
                 ClusteringConfig.objects.select_for_update().get(team_id=self.team_id)
-                existing_count = ClusteringJob.objects.filter(team_id=self.team_id).select_for_update().count()
+                existing_count = self.get_queryset().count()
                 # Self-hosted, single-tenant fork: the clustering job cap applies only on Cloud.
                 if is_cloud() and existing_count >= MAX_JOBS_PER_TEAM:
                     return Response(

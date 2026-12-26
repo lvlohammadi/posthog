@@ -8,6 +8,7 @@ import {
     readFileSync,
     rmSync,
     symlinkSync,
+    truncateSync,
     writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -50,6 +51,7 @@ const WORKLOAD_EXCHANGE = {
 }
 
 const TELEMETRY = 'https://us.i.posthog.com/batch/'
+const COMMIT_ID_SHAPED = 'feedface'.repeat(5)
 
 function exception(result: HogRun): unknown {
     return result.requests
@@ -61,6 +63,7 @@ function exception(result: HogRun): unknown {
 const UploadOutput = z.looseObject({
     symbolSets: z.array(z.looseObject({ contentHash: z.string() })).default([]),
     skipped: z.array(z.object({ path: z.string(), reason: z.string() })).default([]),
+    warnings: z.array(z.string()).default([]),
     release: z.unknown(),
 })
 
@@ -186,6 +189,7 @@ describe('hog error-tracking upload', () => {
             skipped: [],
             warnings: [],
             deletedMaps: [],
+            meta: null,
             symbolSets: [
                 {
                     path: 'build/mapping.txt',
@@ -201,27 +205,36 @@ describe('hog error-tracking upload', () => {
         })
     })
 
-    test.each(['upload', 'process'] as const)('%s - reads the paths from stdin, one per line', async (command) => {
-        const map = JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' })
-        const folder = project({
-            'dist/a.js': 'a();\n//# debugId=11111111-2222-4333-8444-555555555555\n//# sourceMappingURL=a.js.map\n',
-            'dist/a.js.map': map,
-            'dist/b.js': 'b();\n//# debugId=66666666-7777-4888-8999-aaaaaaaaaaaa\n//# sourceMappingURL=b.js.map\n',
-            'dist/b.js.map': map,
-            'dist/c.js': 'c();\n//# sourceMappingURL=c.js.map\n',
-            'dist/c.js.map': map,
-        })
+    test.each(['upload', 'process'] as const)(
+        '%s - reads the paths from stdin, one per line, and skips a bundle without a sourcemap',
+        async (command) => {
+            const map = JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' })
+            const folder = project({
+                'dist/a.js': 'a();\n//# debugId=11111111-2222-4333-8444-555555555555\n//# sourceMappingURL=a.js.map\n',
+                'dist/a.js.map': map,
+                'dist/b.js': 'b();\n//# debugId=66666666-7777-4888-8999-aaaaaaaaaaaa\n//# sourceMappingURL=b.js.map\n',
+                'dist/b.js.map': map,
+                'dist/c.js': 'c();\n//# sourceMappingURL=c.js.map\n',
+                'dist/c.js.map': map,
+                'dist/no-map.js': 'n();\n',
+            })
 
-        const result = await runHog(['et', command, '-', '--release-mode', 'symbol-set', '--dry-run'], {
-            env: { CLAUDECODE: '1' },
-            cwd: folder,
-            useDisk: true,
-            stdin: 'dist/a.js\n\n  dist/b.js  \r\n',
-        })
+            const result = await runHog(
+                ['et', command, '-', '--kind', 'js', '--release-mode', 'symbol-set', '--dry-run'],
+                {
+                    env: { CLAUDECODE: '1' },
+                    cwd: folder,
+                    useDisk: true,
+                    stdin: 'dist/a.js\n\n  dist/b.js  \r\ndist/no-map.js\n',
+                }
+            )
 
-        expect(result.exitCode).toBe(EXIT_SUCCESS)
-        expect(result.json(UploadOutput).symbolSets.map((set) => set.path)).toEqual(['dist/a.js', 'dist/b.js'])
-    })
+            expect(result.exitCode).toBe(EXIT_SUCCESS)
+            const output = result.json(UploadOutput)
+            expect(output.symbolSets.map((set) => set.path)).toEqual(['dist/a.js', 'dist/b.js'])
+            expect(output.skipped).toEqual([{ path: 'dist/no-map.js', reason: 'hog found no sourcemap for it' }])
+        }
+    )
 
     test('upload - fails when stdin has no paths', async () => {
         const result = await runHog(['et', 'upload', '-', '--dry-run'], {
@@ -287,6 +300,28 @@ describe('hog error-tracking upload', () => {
 
     const MAP = JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' })
     const DEBUG_ID = '11111111-2222-4333-8444-555555555555'
+
+    test.each([
+        ['invalid UTF-8', Buffer.from([0xff])],
+        ['an invalid sourcemap URL', 'b();\n//# sourceMappingURL=%FF.map\n'],
+    ] as const)('upload fails when an explicit bundle contains %s', async (_name, source) => {
+        const folder = project({
+            'a.js': `a();\n//# debugId=${DEBUG_ID}\n//# sourceMappingURL=a.js.map\n`,
+            'a.js.map': MAP,
+            'b.js.map': MAP,
+        })
+        writeFileSync(join(folder, 'b.js'), source)
+
+        const result = await runHog(['et', 'upload', '-', '--kind', 'js', '--dry-run'], {
+            cwd: folder,
+            useDisk: true,
+            stdin: 'a.js\nb.js\n',
+        })
+
+        expect(result.exitCode).toBe(EXIT_FAILURE)
+        expect(result.error()).toMatchObject({ message: expect.stringContaining('b.js') })
+    })
+
     test.each([
         [
             'a reference to a JSON file that is not a sourcemap',
@@ -677,6 +712,63 @@ describe('hog error-tracking upload', () => {
     })
 
     test.each([
+        ['a file', (folder: string) => join(folder, 'checkout'), 'invalid_source_root', true],
+        ['a missing folder', (folder: string) => join(folder, 'lib'), 'invalid_source_root', true],
+        ['a folder without --include-source', (folder: string) => folder, 'usage_error', false],
+    ])('--source-root fails for %s', async (_name, sourceRoot, code, includeSource) => {
+        const folder = project({})
+        cpSync(join(NATIVE, 'linux/checkout'), join(folder, 'checkout'))
+
+        const result = await runHog(
+            [
+                'et',
+                'upload',
+                'checkout',
+                '--dry-run',
+                ...(includeSource ? ['--include-source'] : []),
+                '--source-root',
+                sourceRoot(folder),
+            ],
+            { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true }
+        )
+
+        expect(result.exitCode).toBe(EXIT_USAGE)
+        expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
+    })
+
+    test('--source-root without a readable source inside it warns and uploads the binary without sources', async () => {
+        const sources = '/tmp/hog-parity-native'
+        // A string comparison would count the sources as inside this sibling, whose name is a prefix of theirs.
+        const sourceRoot = '/tmp/hog-parity-nat'
+        rmSync(sources, { recursive: true, force: true })
+        cpSync(join(NATIVE, '../src'), sources, { recursive: true })
+        mkdirSync(sourceRoot, { recursive: true })
+        const folder = project({})
+        cpSync(join(NATIVE, 'linux/checkout'), join(folder, 'checkout'))
+        const plan = (args: string[]): Promise<HogRun> =>
+            runHog(['et', 'upload', 'checkout', '--dry-run', ...args], {
+                env: { CLAUDECODE: '1' },
+                cwd: folder,
+                useDisk: true,
+            })
+
+        try {
+            const withoutSources = await plan([])
+            const scoped = await plan(['--include-source', '--source-root', sourceRoot])
+
+            expect(scoped.exitCode).toBe(EXIT_SUCCESS)
+            const output = scoped.json(UploadOutput)
+            expect(output.warnings).toEqual([
+                expect.stringContaining(`no readable source files inside ${sourceRoot} for checkout`),
+            ])
+            expect(output.symbolSets[0]!.contentHash).toBe(withoutSources.json(UploadOutput).symbolSets[0]!.contentHash)
+        } finally {
+            rmSync(sources, { recursive: true, force: true })
+            rmSync(sourceRoot, { recursive: true, force: true })
+        }
+    })
+
+    test.each([
         ['an absolute path', (outside: string) => outside],
         ['a path that climbs out with ..', (outside: string) => join('..', basename(outside))],
         [
@@ -720,6 +812,63 @@ describe('hog error-tracking upload', () => {
             version: 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00',
             id: null,
         })
+    })
+
+    test.each([
+        ['HEAD names a branch outside .git', { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/../../../notes.txt\n' }, {}],
+        ['the branch file holds no commit ID', { ...GIT_REPO, '.git/refs/heads/main': 'NOTES_SECRET\n' }, {}],
+        [
+            'the packed branch holds no commit ID',
+            {
+                ...GIT_REPO,
+                '.git/HEAD': 'ref: refs/heads/packed\n',
+                '.git/packed-refs': 'NOTES_SECRET refs/heads/packed\n',
+            },
+            {},
+        ],
+        [
+            'HEAD names a branch called HEAD-detached',
+            { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/HEAD-detached\n' },
+            {},
+        ],
+        ['the branch file links outside .git', GIT_REPO, { '.git/refs/heads/main': 'commit-id-shaped.txt' }],
+        ['HEAD links outside .git', GIT_REPO, { '.git/HEAD': 'commit-id-shaped.txt' }],
+        [
+            'packed-refs links outside .git',
+            { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/packed\n', '.git/packed-refs': '' },
+            { '.git/packed-refs': 'packed-notes.txt' },
+        ],
+        [
+            'a worktree branch file links outside its git folder',
+            {
+                '.git': 'gitdir: gitdata\n',
+                'gitdata/HEAD': 'ref: refs/heads/main\n',
+                'gitdata/commondir': '..\n',
+                'gitdata/refs/heads/main': `${EXAMPLE_APP_GIT.commit_id}\n`,
+            },
+            { 'gitdata/refs/heads/main': 'commit-id-shaped.txt' },
+        ],
+    ])('--dry-run fails without reading a release version when %s', async (_name, git, links) => {
+        const folder = project({
+            ...git,
+            'notes.txt': 'NOTES_SECRET\n',
+            'commit-id-shaped.txt': `${COMMIT_ID_SHAPED}\n`,
+            'packed-notes.txt': `${COMMIT_ID_SHAPED} refs/heads/packed\n`,
+            'mapping.txt': SMALL_MAPPING,
+        })
+        for (const [link, target] of Object.entries(links)) {
+            rmSync(join(folder, link))
+            symlinkSync(join(folder, target), join(folder, link))
+        }
+        const result = await runHog(['et', 'upload', '--dry-run', 'mapping.txt', '--map-id', 'map-1'], {
+            env: { CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+        })
+        expect(result.exitCode).toBe(EXIT_FAILURE)
+        expect(result.error()).toMatchObject({ code: 'git_failed', hint: expect.any(String) })
+        expect(result.stdout + result.stderr).not.toContain('NOTES_SECRET')
+        expect(result.stdout + result.stderr).not.toContain(COMMIT_ID_SHAPED)
     })
 
     test.each([
@@ -1047,6 +1196,185 @@ describe('hog error-tracking upload', () => {
             error_code: 'storage_unreachable',
             http_status: null,
         })
+    })
+
+    const JVM_PROJECT = {
+        'app/build.gradle.kts': '',
+        'app/src/main/java/com/example/shop/Cart.java': 'package com.example.shop;\n\nclass Cart {}\n',
+        'app/src/main/kotlin/billing/Invoice.kt': 'package com.example.billing\n\nclass Invoice\n',
+        'app/src/main/java/com/example/build/Tool.java': 'package com.example.build;\n\nclass Tool {}\n',
+        'app/src/test/java/com/example/shop/CartTest.java': 'package com.example.shop;\n\nclass CartTest {}\n',
+        'app/src/jvmTest/java/com/example/shop/Cart.java': 'package com.example.shop;\n\nclass Cart { int stub; }\n',
+        'app/src/commonTest/kotlin/billing/Invoice.kt': 'package com.example.billing\n\nclass Invoice(val stub: Int)\n',
+        'app/build/generated/com/example/Generated.java': 'package com.example;\n\nclass Generated {}\n',
+    }
+    const JvmBundleOutput = z.object({
+        id: z.string(),
+        contentHash: z.string(),
+        path: z.string(),
+        fileCount: z.number(),
+    })
+    const RELEASE = { id: 'REL-1', hash_id: 'hash', version: 'c0ffee00', project: 'example-app' }
+
+    test('process uploads the JVM sources from posthog.json without a release, then writes their ID and the release ID', async () => {
+        const folder = project({
+            ...GIT_REPO,
+            ...JVM_PROJECT,
+            'posthog.json': JSON.stringify({ errorTracking: { sources: [{ path: 'app', kind: 'jvm' }] } }),
+            'out/posthog-meta.properties': 'io.posthog.proguard.mapid=from-an-earlier-build\n',
+        })
+        const bundled = await runHog(['et', 'bundle', 'app/src/main', '--output-dir', 'bundles'], {
+            env: { CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+        })
+        const bundle = bundled.json(JvmBundleOutput)
+        // Cart, Invoice and Tool, whose package folder is named build but holds no build output.
+        expect(bundle.fileCount).toBe(3)
+
+        const result = await runHog(['et', 'process', '--meta-out', 'out'], {
+            env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+            respond: (url) => {
+                if (url.includes('/error_tracking/releases')) {
+                    return { status: url.includes('/releases/hash/') ? 404 : 200, body: RELEASE }
+                }
+                if (url.endsWith('/bulk_check_upload')) {
+                    return { status: 200, body: { chunk_ids_to_upload: [] } }
+                }
+                return { status: 404, body: { detail: 'Not found.' } }
+            },
+        })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(result.json(UploadOutput).warnings).toEqual([])
+        const check = result.requests.find((request) => request.url.endsWith('/bulk_check_upload'))
+        expect(check?.body).toMatchObject({
+            symbol_sets: [{ chunk_id: bundle.id, release_id: null, content_hash: bundle.contentHash }],
+        })
+        expect(readFileSync(join(folder, 'out/posthog-meta.properties'), 'utf8')).toBe(
+            `io.posthog.proguard.mapid=${bundle.id}\nio.posthog.release.id=rel-1\n`
+        )
+    })
+
+    test('upload sends the bundle that bundle wrote, and bundle keeps only its newest bundle in the folder', async () => {
+        const folder = project(JVM_PROJECT)
+        const bundle = async (): Promise<z.output<typeof JvmBundleOutput>> =>
+            (
+                await runHog(['et', 'bundle', 'app', '--output-dir', 'bundles'], {
+                    env: { CLAUDECODE: '1' },
+                    cwd: folder,
+                    useDisk: true,
+                })
+            ).json(JvmBundleOutput)
+        const first = await bundle()
+        // Cart, Invoice and Tool. The jvmTest and commonTest files share a package and file name
+        // with Cart and Invoice, and would take them out of the bundle as ambiguous.
+        expect(first.fileCount).toBe(3)
+        writeFileSync(join(folder, 'app/src/main/java/com/example/shop/Cart.java'), 'package com.example.shop;\n')
+        const second = await bundle()
+
+        const result = await runHog(['et', 'upload', 'bundles', '--dry-run'], {
+            env: { CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+        })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(second.id).not.toBe(first.id)
+        expect(result.json(UploadOutput).warnings).toEqual([expect.stringContaining('--meta-out')])
+        expect(result.json(UploadOutput).symbolSets).toEqual([
+            expect.objectContaining({
+                path: second.path,
+                kind: 'jvm',
+                chunkId: second.id,
+                contentHash: second.contentHash,
+            }),
+        ])
+    })
+
+    test('--mapping puts the mapping into the bundle, so bundle and process agree on its new ID', async () => {
+        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING })
+        const BundleId = z.object({ id: z.string() })
+        const hog = (args: string[]): ReturnType<typeof runHog> =>
+            runHog(['et', ...args, '--dry-run'], { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true })
+
+        const plain = (await hog(['bundle', 'app'])).json(BundleId)
+        const mapped = (await hog(['bundle', 'app', '--mapping', 'build/mapping.txt'])).json(BundleId)
+        const processed = await hog(['process', 'app', '--kind', 'jvm', '--mapping', 'build/mapping.txt'])
+
+        expect(mapped.id).not.toBe(plain.id)
+        expect(processed.exitCode).toBe(EXIT_SUCCESS)
+        expect(processed.json(UploadOutput).symbolSets).toEqual([
+            expect.objectContaining({ kind: 'jvm', chunkId: mapped.id }),
+        ])
+    })
+
+    test.each([
+        ['a failed upload leaves no', [], EXIT_NEEDS_PERSON, false],
+        ['a dry run keeps the', ['--dry-run'], EXIT_SUCCESS, true],
+    ])('%s posthog-meta.properties from an earlier build', async (_name, flags, exitCode, kept) => {
+        const folder = project({
+            ...JVM_PROJECT,
+            'out/posthog-meta.properties': 'io.posthog.proguard.mapid=from-an-earlier-build\n',
+        })
+        const result = await runHog(['et', 'process', 'app', '--kind', 'jvm', '--meta-out', 'out', ...flags], {
+            env: { CLAUDECODE: '1', HOG_HOME: join(folder, 'no-home') },
+            cwd: folder,
+            useDisk: true,
+        })
+
+        expect(result.exitCode).toBe(exitCode)
+        expect(existsSync(join(folder, 'out/posthog-meta.properties'))).toBe(kept)
+        expect(result.requests).toEqual([])
+    })
+
+    test.each([
+        ['upload of a source folder', ['upload', 'app', '--kind', 'jvm'], 'jvm_sources_not_bundled', EXIT_USAGE],
+        [
+            '--meta-out without a JVM bundle',
+            ['upload', 'build', '--map-id', 'map-1', '--meta-out', 'out'],
+            'meta_out_needs_one_jvm_bundle',
+            EXIT_USAGE,
+        ],
+        [
+            '--mapping without JVM source folders',
+            ['process', 'build', '--map-id', 'map-1', '--mapping', 'build/mapping.txt'],
+            'mapping_needs_jvm_sources',
+            EXIT_USAGE,
+        ],
+        [
+            '--mapping with a path that does not exist',
+            ['process', 'app', '--kind', 'jvm', '--mapping', 'build/missing.txt'],
+            'proguard_mapping_not_found',
+            EXIT_FAILURE,
+        ],
+        [
+            '--mapping with a file that is not a mapping',
+            ['process', 'app', '--kind', 'jvm', '--mapping', 'app/build.gradle.kts'],
+            'invalid_proguard_mapping',
+            EXIT_FAILURE,
+        ],
+        [
+            '--mapping with a file larger than PostHog reads',
+            ['process', 'app', '--kind', 'jvm', '--mapping', 'build/huge.txt'],
+            'proguard_mapping_too_large',
+            EXIT_FAILURE,
+        ],
+    ])('%s fails before any request', async (_name, args, code, exitCode) => {
+        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING, 'build/huge.txt': '' })
+        // A sparse file, so no row writes the 513 MB that make it larger than the limit.
+        truncateSync(join(folder, 'build/huge.txt'), 513 * 1024 * 1024)
+        const result = await runHog(['et', ...args, '--dry-run'], {
+            env: { CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+        })
+
+        expect(result.exitCode).toBe(exitCode)
+        expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
+        expect(result.requests).toEqual([])
     })
 
     test.each([

@@ -25,6 +25,8 @@ from posthog.hogql.database.models import (
 from posthog.hogql.database.s3_table import DataWarehouseTable, S3Table
 from posthog.hogql.database.schema.events import EVENTS_TABLE_TYPES, EventsTable
 from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable, flag_evaluations_coverage_start
+from posthog.hogql.database.schema.groups import RawGroupsTable
+from posthog.hogql.database.schema.persons import RawPersonsTable
 from posthog.hogql.database.schema.util.where_clause_extractor import (
     extract_uuid_constants,
     get_events_session_id_table_type,
@@ -47,7 +49,15 @@ from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
 from posthog.hogql.helpers.timestamp_visitor import parse_zoned_datetime_string
 from posthog.hogql.printer.base import BasePrinter, get_channel_definition_dict, resolve_field_type
-from posthog.hogql.printer.events_json_document import event_document_sql, json_document_sql, person_document_sql
+from posthog.hogql.printer.events_json_document import (
+    event_document_matches_sql,
+    event_document_sql,
+    json_document_sql,
+    matches_within_one_member,
+    person_document_matches_sql,
+    person_document_sql,
+    wildcard_needs_json_text,
+)
 from posthog.hogql.printer.hogql import HogQLPrinter
 from posthog.hogql.restricted_properties import (
     RESTRICTABLE_JSON_BLOB_COLUMNS,
@@ -784,12 +794,10 @@ class ClickHousePrinter(BasePrinter):
         resolved_field = self._events_json_document_field(type)
         if resolved_field is None:
             return None
-        prefix = field_sql.removesuffix(self._print_identifier(resolved_field.name))
         if resolved_field.name == "properties":
-            temporary_properties_sql = f"{prefix}{self._print_identifier(TEMPORARY_PROPERTIES_COLUMN)}"
             serialized = event_document_sql(
                 field_sql,
-                temporary_properties_sql,
+                self._temporary_properties_sql(field_sql),
                 self._document_feature_flags_sql(type, field_sql),
             )
         elif resolved_field.name == "person_properties":
@@ -797,6 +805,60 @@ class ClickHousePrinter(BasePrinter):
         else:
             serialized = json_document_sql(field_sql)
         return serialized
+
+    def _temporary_properties_sql(self, properties_sql: str) -> str:
+        prefix = properties_sql.removesuffix(self._print_identifier("properties"))
+        return f"{prefix}{self._print_identifier(TEMPORARY_PROPERTIES_COLUMN)}"
+
+    def _get_events_json_document_search(self, node: ast.CompareOperation) -> str | None:
+        """Print a LIKE search of a whole native events document as a search of its names and values.
+
+        Building the document text for every row costs several times more than the search itself.
+        """
+        function_name = {
+            ast.CompareOperationOp.Like: "like",
+            ast.CompareOperationOp.NotLike: "like",
+            ast.CompareOperationOp.ILike: "ilike",
+            ast.CompareOperationOp.NotILike: "ilike",
+        }.get(node.op)
+        if function_name is None or not isinstance(node.right, ast.Constant) or not isinstance(node.right.value, str):
+            return None
+        if not matches_within_one_member(node.right.value):
+            return None
+
+        document = node.left
+        if isinstance(document, ast.Call) and document.name == "toString" and len(document.args) == 1:
+            document = document.args[0]
+        while isinstance(document, ast.Alias) and document.hidden:
+            document = document.expr
+        if not isinstance(document, ast.Field) or not isinstance(document.type, ast.FieldType):
+            return None
+        resolved_field = self._events_json_document_field(document.type)
+        if resolved_field is None or self._restricted_blob_keys(document.type, resolved_field.name):
+            return None
+
+        pattern = self.visit(node.right)
+        in_json_text = wildcard_needs_json_text(node.right.value)
+
+        def matches(text_sql: str) -> str:
+            return f"{function_name}({text_sql}, {pattern})"
+
+        field_sql = super().visit_field_type(document.type)
+        if resolved_field.name == "properties":
+            feature_flags_sql = self._visible_feature_flags_sql(field_sql, restricted_flags=[])
+            search = event_document_matches_sql(
+                field_sql,
+                self._temporary_properties_sql(field_sql),
+                feature_flags_sql,
+                matches,
+                in_json_text=in_json_text,
+            )
+        elif resolved_field.name == "person_properties":
+            search = person_document_matches_sql(field_sql, matches, in_json_text=in_json_text)
+        else:
+            return None
+        is_negated = node.op in (ast.CompareOperationOp.NotLike, ast.CompareOperationOp.NotILike)
+        return f"not({search})" if is_negated else search
 
     def _document_feature_flags_sql(self, type: ast.FieldType, field_sql: str) -> str | None:
         """The `$feature_flags` map without restricted flags, or None when a restricted `$feature_flags` hides them all."""
@@ -816,7 +878,30 @@ class ClickHousePrinter(BasePrinter):
     def visit_property_access(self, node: ast.PropertyAccess) -> str:
         first_key = node.keys[0] if node.keys else None
         with self._without_json_drop_keys(self._unmasked_key_read_type(node.expr, first_key)):
+            if self._is_lazy_string_json(node.expr.type):
+                return self._unescaped_json_read(self.visit(node.expr), self._json_property_args(node.keys))
             return super().visit_property_access(node)
+
+    def _is_lazy_string_json(self, field_type: ast.Type | None) -> bool:
+        r"""True when the read lands on a `persons` / `groups` raw JSON blob.
+
+        Those blobs are stored as `String`, so the read goes through the print-time `JSONExtractRaw` + quote-trim
+        shape, which strips the surrounding quotes but leaves JSON escapes (`\"`, `\\`, `\n`, `\u00e9`) in the
+        value. The native JSON document tables decode them, so a property read here has to decode them too, or
+        `properties.key` and `JSONExtractString(properties, 'key')` disagree on any value that contains an escape.
+        """
+        if not isinstance(field_type, ast.FieldType):
+            return False
+        if not isinstance(field_type.resolve_database_field(self.context), StringJSONDatabaseField):
+            return False
+        table_type = field_type.table_type
+        while isinstance(table_type, (ast.TableAliasType, ast.ColumnAliasedTableType, ast.VirtualTableType)):
+            table_type = table_type.table_type
+        return isinstance(table_type, ast.TableType) and isinstance(table_type.table, (RawPersonsTable, RawGroupsTable))
+
+    def _unescaped_json_read(self, field_sql: str, args: list[str]) -> str:
+        raw = f"JSONExtractRaw({field_sql}, {', '.join(args)})"
+        return f"JSONExtractString(nullIf(nullIf({raw}, ''), 'null'))"
 
     def _unmasked_key_read_type(self, document: ast.Expr, first_key: object) -> ast.FieldType | None:
         """The blob that a read of `first_key` may print without JSONDropKeysPool, or None to keep the mask.
@@ -997,6 +1082,8 @@ class ClickHousePrinter(BasePrinter):
         # resolution, which emits the optimized form as AST before printing (see clickhouse_property_resolution.py).
         if optimized_session_id := self._get_optimized_session_id_compare_operation(node):
             return optimized_session_id
+        if document_search := self._get_events_json_document_search(node):
+            return document_search
 
         in_join_constraint = any(isinstance(item, ast.JoinConstraint) for item in self.stack)
         # indexHint() is purely an optimizer directive — its result is always true,
@@ -1323,7 +1410,9 @@ class ClickHousePrinter(BasePrinter):
         if not table_type.table.primary_key:
             return None
 
-        return build_access_control_guard(table_type.table, node_type, self.context)
+        # `FROM t AS x(a, b)` can give the access-control id column's name to another column. Resolve the guard
+        # against the original columns, as the team guard does.
+        return build_access_control_guard(table_type.table, _table_filter_type(node_type), self.context)
 
     def _events_retention_floor(
         self,
@@ -1605,6 +1694,9 @@ class ClickHousePrinter(BasePrinter):
         # correctly, rather than re-resolving against the original struct column.
         if type.joined_subquery is not None and type.joined_subquery_field_name is not None:
             return super().visit_property_type(type)
+
+        if self._is_lazy_string_json(type.field_type):
+            return self._unescaped_json_read(self.visit(type.field_type), self._json_property_args(type.chain))
 
         # Struct columns (e.g. Parquet structs from the data warehouse) are backed by a ClickHouse
         # Tuple, not a JSON string. Emit chained tupleElement() calls instead of JSONExtractRaw(),
