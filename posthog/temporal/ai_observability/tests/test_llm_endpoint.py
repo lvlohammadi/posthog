@@ -10,12 +10,10 @@ from django.test import override_settings
 import httpx
 import openai
 from openai import APIStatusError, APITimeoutError, InternalServerError, RateLimitError
-from temporalio.exceptions import ApplicationError
 
 from posthog.llm.openai_flex import FLEX_CAPABLE_MODELS
 from posthog.temporal.ai_observability.eval_reports.constants import EVAL_REPORT_AGENT_MODEL
 from posthog.temporal.ai_observability.llm_endpoint import (
-    AI_FEATURES_CLOUD_ONLY_ERROR_TYPE,
     FLEX_CALL_TIMEOUT,
     FLEX_REPROBE_COOLDOWN,
     STANDARD_CALL_TIMEOUT,
@@ -25,25 +23,12 @@ from posthog.temporal.ai_observability.llm_endpoint import (
     build_langchain_chat_client,
 )
 from posthog.temporal.ai_observability.trace_clustering.constants import LABELING_AGENT_MODEL
-from posthog.temporal.common.posthog_client import EXPECTED_CONTROL_FLOW_ERROR_TYPES
 
 GATEWAY_URL = "https://gateway.example/v1"
 GATEWAY_KEY = "phs_project_secret"
 
 
 class TestBuildOpenAIChatClient:
-    @override_settings(DEBUG=False)
-    @patch("posthog.temporal.ai_observability.llm_endpoint.is_cloud", return_value=False)
-    def test_non_cloud_guard_raises_non_retryable_non_reportable_error(self, _mock_is_cloud):
-        # A non-cloud, non-DEBUG deployment has no AI gateway, so the guard must stop the activity
-        # without a retry and without filing an error tracking issue.
-        with pytest.raises(ApplicationError) as exc_info:
-            build_langchain_chat_client("gpt-5.4", 600.0)
-
-        assert exc_info.value.non_retryable is True
-        assert exc_info.value.type == AI_FEATURES_CLOUD_ONLY_ERROR_TYPE
-        assert AI_FEATURES_CLOUD_ONLY_ERROR_TYPE in EXPECTED_CONTROL_FLOW_ERROR_TYPES
-
     @pytest.mark.parametrize(
         "gateway_url,gateway_key,expected_base,expected_key,custom_http_client",
         [
@@ -55,7 +40,7 @@ class TestBuildOpenAIChatClient:
         self, gateway_url, gateway_key, expected_base, expected_key, custom_http_client
     ):
         with (
-            override_settings(DEBUG=True, AI_GATEWAY_URL=gateway_url, AI_GATEWAY_API_KEY=gateway_key),
+            override_settings(DEBUG=False, AI_GATEWAY_URL=gateway_url, AI_GATEWAY_API_KEY=gateway_key),
             patch.dict("os.environ", {"OPENAI_API_KEY": "sk-direct"}, clear=False),
         ):
             client = build_langchain_chat_client("gpt-5.4", 600.0)
