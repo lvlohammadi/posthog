@@ -300,6 +300,7 @@ const TOO_EARLY_DAYS = 3
 // 'legacy' is a project whose retention predates the setting, so it holds the pre-setting 30 days.
 const RETENTION_PERIOD_DAYS: Record<SessionRecordingRetentionPeriod, number> = {
     legacy: 30,
+    '14d': 14,
     '30d': 30,
     '90d': 90,
     '6m': 180,

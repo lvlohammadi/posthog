@@ -549,6 +549,13 @@ export function ReplayDataRetentionSettings(): JSX.Element {
 
         return [
             {
+                value: '14d',
+                icon: <IconClock />,
+                label: '14 days',
+                'data-attr': 'session-recording-retention-button-14d',
+                disabledReason,
+            },
+            {
                 value: '30d',
                 icon: <IconClock />,
                 label: '30 days',

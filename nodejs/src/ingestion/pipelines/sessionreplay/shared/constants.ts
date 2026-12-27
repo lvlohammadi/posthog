@@ -1,4 +1,4 @@
-export const ValidRetentionPeriods = ['30d', '90d', '6m', '1y', '5y'] as const
+export const ValidRetentionPeriods = ['14d', '30d', '90d', '6m', '1y', '5y'] as const
 
 export type RetentionPeriod = (typeof ValidRetentionPeriods)[number]
 
@@ -7,6 +7,7 @@ export function isValidRetentionPeriod(retentionPeriod: string): retentionPeriod
 }
 
 export const RetentionPeriodToDaysMap: { [key in RetentionPeriod]: number } = {
+    '14d': 14,
     '30d': 30,
     '90d': 90,
     '6m': 180,

@@ -102215,6 +102215,7 @@ export namespace Schemas {
     export type PatchedProjectBackwardCompatManagedViewsets = {[key: string]: boolean};
 
     /**
+     * * `14d` - 14 Days
      * * `30d` - 30 Days
      * * `90d` - 90 Days
      * * `6m` - 6 Months
@@ -102225,6 +102226,7 @@ export namespace Schemas {
 
 
     export const SessionRecordingRetentionPeriodEnum = {
+      '14d': '14d',
       '30d': '30d',
       '90d': '90d',
       '6m': '6m',
@@ -103178,6 +103180,7 @@ export namespace Schemas {
       session_recording_trigger_groups?: unknown;
       /** How long to keep new session recordings. Availability depends on plan.
        *
+       * * `14d` - 14 Days
        * * `30d` - 30 Days
        * * `90d` - 90 Days
        * * `6m` - 6 Months
@@ -110293,6 +110296,7 @@ export namespace Schemas {
       session_recording_trigger_groups?: unknown;
       /** How long to keep new session recordings. Availability depends on plan.
        *
+       * * `14d` - 14 Days
        * * `30d` - 30 Days
        * * `90d` - 90 Days
        * * `6m` - 6 Months
@@ -111209,6 +111213,7 @@ export namespace Schemas {
       session_recording_trigger_groups?: unknown;
       /** How long to keep new session recordings. Availability depends on plan.
        *
+       * * `14d` - 14 Days
        * * `30d` - 30 Days
        * * `90d` - 90 Days
        * * `6m` - 6 Months

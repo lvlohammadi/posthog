@@ -17884,6 +17884,7 @@ export namespace Schemas {
         last_seen_at: string | null;
     };
     /**
+     * * `14d` - 14 Days
      * * `30d` - 30 Days
      * * `90d` - 90 Days
      * * `6m` - 6 Months

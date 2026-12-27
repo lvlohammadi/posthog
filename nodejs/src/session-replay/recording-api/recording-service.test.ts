@@ -74,6 +74,7 @@ describe('RecordingService', () => {
 
     describe('validateS3Key', () => {
         it.each([
+            ['session_recordings/14d/1764634738680-3cca0f5d3c7cc7ee', true],
             ['session_recordings/30d/1764634738680-3cca0f5d3c7cc7ee', true],
             ['session_recordings/90d/1764634738680-abcdef0123456789', true],
             ['session_recordings/6m/1764634738680-abcdef0123456789', true],

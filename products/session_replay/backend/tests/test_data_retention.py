@@ -56,6 +56,7 @@ def test_parse_feature_to_entitlement(test_feature: ProductFeature | None, expec
         (None, False),
         ("", False),
         ("10days", False),
+        ("14d", True),
         ("30d", True),
         ("90d", True),
         ("6m", True),
@@ -72,6 +73,7 @@ def test_validate_retention_period(test_retention_period: str | None, expected_r
 @pytest.mark.parametrize(
     "test_retention,test_entitlement,expected_result",
     [
+        ("14d", "30d", False),
         ("30d", "30d", False),
         ("90d", "30d", True),
         ("1y", "30d", True),

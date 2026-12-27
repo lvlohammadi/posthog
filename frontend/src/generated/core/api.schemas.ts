@@ -1062,6 +1062,7 @@ export interface PaginatedProjectBackwardCompatBasicListApi {
 export type ProjectCreateRequestApiConversationsSettings = { [key: string]: unknown } | null
 
 /**
+ * * `14d` - 14 Days
  * * `30d` - 30 Days
  * * `90d` - 90 Days
  * * `6m` - 6 Months
@@ -1072,6 +1073,7 @@ export type SessionRecordingRetentionPeriodEnumApi =
     (typeof SessionRecordingRetentionPeriodEnumApi)[keyof typeof SessionRecordingRetentionPeriodEnumApi]
 
 export const SessionRecordingRetentionPeriodEnumApi = {
+    '14d': '14d',
     '30d': '30d',
     '90d': '90d',
     '6m': '6m',
@@ -2965,6 +2967,7 @@ export interface ProjectCreateRequestApi {
     session_recording_trigger_groups?: unknown
     /** How long to keep new session recordings. Availability depends on plan.
      *
+     * * `14d` - 14 Days
      * * `30d` - 30 Days
      * * `90d` - 90 Days
      * * `6m` - 6 Months
@@ -4009,6 +4012,7 @@ export interface ProjectBackwardCompatApi {
     session_recording_trigger_groups?: unknown
     /** How long to keep new session recordings. Availability depends on plan.
      *
+     * * `14d` - 14 Days
      * * `30d` - 30 Days
      * * `90d` - 90 Days
      * * `6m` - 6 Months
@@ -4909,6 +4913,7 @@ export interface PatchedProjectBackwardCompatApi {
     session_recording_trigger_groups?: unknown
     /** How long to keep new session recordings. Availability depends on plan.
      *
+     * * `14d` - 14 Days
      * * `30d` - 30 Days
      * * `90d` - 90 Days
      * * `6m` - 6 Months
