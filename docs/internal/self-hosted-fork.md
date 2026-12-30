@@ -855,3 +855,7 @@ Do not write hostnames, IP addresses, ports or account names into tracked files.
     - Updated the 11 app services (`web`, `worker`, `warehouse-sources-load`, and the Temporal workers) to the new app image; `web` answered with no unapplied migrations.
     - Verified end-to-end: event ingestion at ~0s delay, recordings writing to and playing back from `14d` and `6m` (with `30d` and `5y` readable), presigned `/posthog-files/*` downloads through Caddy (`200`), blocked `/posthog/*` (`403`), and `data-warehouse` S3 reads.
     - Installed automated disk-pressure cleanup (`posthog-disk-guard.timer`, every 15 minutes) alongside the daily `posthog-replay-retention.timer` (covering `14d`, `30d` and `6m`, never touching `5y`), both updated for `-master=localhost:19001`.
+- **2026-12-30, fork change outside a sync (patch #43).**
+  - Added row 43 (`1m` and `5m` dashboard auto-refresh intervals, deduplicating `1m` on metrics/mixed dashboards and letting `>= 1m` intervals refresh analytics insights on every tick while keeping `15s` metrics-only).
+  - Built app image locally from `4aa43024ccd` (`:selfhost` and `:sync-20261230-4aa43024ccd`, digest `sha256:2e44af2e7b8a`) after two GitHub Actions runs stayed queued with no runner assigned.
+  - Deployed 2026-12-30, rollback tag `rollback-20261230`. Updated the 11 app services (`web`, `worker`, `warehouse-sources-load`, and the Temporal workers); `web` answered `302` after ~4 minutes with all preflight checks `true`, zero unhealthy containers, and zero restarts on the recreated services.
