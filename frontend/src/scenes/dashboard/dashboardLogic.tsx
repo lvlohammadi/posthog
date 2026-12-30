@@ -46,6 +46,7 @@ import api, { getJSONOrNull } from 'lib/api'
 import { ApiError, isAccessDeniedError } from 'lib/api-error'
 import { ApiRequestTiming, flattenRequestTiming } from 'lib/apiRequestTiming'
 import { DataColorTheme } from 'lib/colors'
+import { MIN_AUTO_REFRESH_INTERVAL_SECONDS } from 'lib/components/DashboardRefreshButton/autoRefreshIntervalOptions'
 import { preloadRichContent } from 'lib/components/RichContentEditor/LazyRichContent'
 import { OrganizationMembershipLevel } from 'lib/constants'
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -7111,7 +7112,10 @@ export const dashboardLogic = kea<dashboardLogicType>([
         resetInterval: () => {
             if (values.autoRefresh.enabled) {
                 const intervalMs = values.autoRefresh.interval * 1000
-                const insightIntervalMs = Math.max(intervalMs, DASHBOARD_MIN_REFRESH_INTERVAL_MINUTES * 60_000)
+                const insightIntervalMs =
+                    values.autoRefresh.interval < MIN_AUTO_REFRESH_INTERVAL_SECONDS
+                        ? Math.max(intervalMs, DASHBOARD_MIN_REFRESH_INTERVAL_MINUTES * 60_000)
+                        : intervalMs
                 const refreshEverything = (): void => {
                     cache.lastAutoRefreshOfEverything = Date.now()
                     actions.refreshDashboardItems({

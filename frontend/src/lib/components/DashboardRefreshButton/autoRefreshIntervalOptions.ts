@@ -14,7 +14,9 @@ export function autoRefreshIntervalOptions(
     return seconds.map((value) => ({ label: humanFriendlyDuration(value), value, ...extra }))
 }
 
-const AUTO_REFRESH_INTERVAL_SECONDS = [900, 1800, 3600]
+export const MIN_AUTO_REFRESH_INTERVAL_SECONDS = 60
+
+const AUTO_REFRESH_INTERVAL_SECONDS = [MIN_AUTO_REFRESH_INTERVAL_SECONDS, 300, 900, 1800, 3600]
 if (process.env.NODE_ENV === 'development') {
     AUTO_REFRESH_INTERVAL_SECONDS.unshift(10)
 }

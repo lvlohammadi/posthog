@@ -4840,6 +4840,27 @@ describe('dashboardLogic', () => {
                 }
             )
 
+            it('1m auto refresh reloads analytics insights inside the 5-minute manual refresh limit', async () => {
+                logic.actions.updateDashboardLastRefresh(now())
+                await expectLogic(logic).toFinishAllListeners()
+
+                const interval = jest.spyOn(window, 'setInterval')
+                try {
+                    logic.actions.setAutoRefresh(true, 60)
+                    await expectLogic(logic, () => {
+                        ;(interval.mock.calls.at(-1)![0] as () => void)()
+                    }).toDispatchActions([
+                        (action) =>
+                            action.type === logic.actionTypes.refreshDashboardItems &&
+                            action.payload.forceRefresh === true &&
+                            action.payload.isAutomatic === true,
+                    ])
+                } finally {
+                    logic.actions.setAutoRefresh(false, 60)
+                    interval.mockRestore()
+                }
+            })
+
             it('manual refresh reloads all insights', async () => {
                 const dashboard = dashboards[5]
                 const insight1 = dashboard.tiles[0].insight!

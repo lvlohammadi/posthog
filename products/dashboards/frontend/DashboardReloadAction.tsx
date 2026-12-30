@@ -19,7 +19,7 @@ import { QuillLastRefreshText } from './QuillLastRefreshText'
 
 const INSIGHT_REFRESH_LIMIT = `every ${DASHBOARD_MIN_REFRESH_INTERVAL_MINUTES} minutes`
 
-const METRICS_AUTO_REFRESH_SECONDS = [15, 60]
+const METRICS_AUTO_REFRESH_SECONDS = [15]
 const METRICS_INTERVAL_OPTIONS = [
     ...autoRefreshIntervalOptions(METRICS_AUTO_REFRESH_SECONDS),
     ...AUTO_REFRESH_INTERVAL_OPTIONS,
